@@ -1,6 +1,7 @@
 'use server'
 
-import { put } from '@vercel/blob'
+import { randomUUID } from 'node:crypto'
+import { v2 as cloudinary } from 'cloudinary'
 import { redirect } from 'next/navigation'
 import { type ApplicationFormState } from '@/lib/application-state'
 import { getApplicationsCollection } from '@/lib/db'
@@ -113,6 +114,42 @@ function readApplicationId(formData: FormData) {
 
 function sanitizeFileName(fileName: string) {
   return fileName.replace(/[^a-zA-Z0-9._-]/g, '-').slice(-100)
+}
+
+async function uploadToCloudinary(file: File, applicationId: string, documentKey: string) {
+  if (!process.env.CLOUDINARY_URL) {
+    throw new Error('CLOUDINARY_URL is not configured.')
+  }
+
+  const fileBuffer = Buffer.from(await file.arrayBuffer())
+  const publicId = `${documentKey}-${randomUUID()}-${sanitizeFileName(file.name)}`
+
+  return new Promise<{ public_id: string }>((resolve, reject) => {
+    const uploadStream = cloudinary.uploader.upload_stream(
+      {
+        folder: `onboarding/${applicationId}`,
+        public_id: publicId,
+        resource_type: 'auto',
+        type: 'authenticated',
+        overwrite: false,
+      },
+      (uploadError, result) => {
+        if (uploadError) {
+          reject(uploadError)
+          return
+        }
+
+        if (!result) {
+          reject(new Error('Cloudinary returned no upload result.'))
+          return
+        }
+
+        resolve({ public_id: result.public_id })
+      },
+    )
+
+    uploadStream.end(fileBuffer)
+  })
 }
 
 async function saveStep<T extends object>(applicationId: string, step: StepDefinition<T>, values: T) {
@@ -286,13 +323,9 @@ export async function uploadOnboardingDocument(formData: FormData): Promise<Docu
       return uploadFailure(NOT_FOUND_MESSAGE)
     }
 
-    const blob = await put(
-      `onboarding/${applicationId}/${documentKey}-${sanitizeFileName(file.name)}`,
-      file,
-      { access: 'private', addRandomSuffix: true, contentType: file.type },
-    )
+    const asset = await uploadToCloudinary(file, applicationId, documentKey)
 
-    return { status: 'success', pathname: blob.pathname, fileName: file.name }
+    return { status: 'success', pathname: asset.public_id, fileName: file.name }
   } catch (caughtError) {
     console.error(`Failed to upload ${UPLOAD_DOCUMENT_LABELS[documentKey]}`, caughtError)
     return uploadFailure(UPLOAD_FAILED_MESSAGE)
